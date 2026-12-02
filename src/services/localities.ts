@@ -11,6 +11,7 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
+import { computeEstado } from "../lib/estado";
 import type { Localidad, LocalidadDoc, PalcoDoc } from "../types";
 
 function localitiesCol(eventId: string) {
@@ -140,23 +141,29 @@ export async function updateLocality(
   await updateDoc(doc(db, "events", eventId, "localities", localityId), data);
 }
 
-/** Cambia el precio de los palcos de una localidad ya creada. Se aplica a los palcos
- *  disponibles (sin comprador ni boletas vendidas) y al precio por defecto de la localidad;
- *  los palcos ya reservados o vendidos conservan su precio. */
+/** Cambia el precio de todos los palcos de una localidad ya creada (incluidos los que ya
+ *  tienen reserva) y el precio por defecto de la localidad. En los palcos reservados completos
+ *  recalcula el estado (separado/vendido) según lo abonado frente al nuevo monto total; los de
+ *  cortesía siguen como vendidos y los disponibles o vendidos por boleta conservan su estado. */
 export async function updatePalcosPrecio(eventId: string, localityId: string, precio: number) {
   const palcosSnap = await getDocs(
     collection(db, "events", eventId, "localities", localityId, "palcos"),
   );
   const now = Date.now();
-  const editables = palcosSnap.docs.filter((d) => {
-    const p = d.data() as PalcoDoc;
-    return p.estado === "disponible" && !p.comprador && (p.boletasVendidas ?? 0) === 0;
-  });
 
   // Firestore limita cada batch a 500 operaciones.
-  for (let i = 0; i < editables.length; i += 400) {
+  for (let i = 0; i < palcosSnap.docs.length; i += 400) {
     const batch = writeBatch(db);
-    editables.slice(i, i + 400).forEach((d) => batch.update(d.ref, { precio, updatedAt: now }));
+    palcosSnap.docs.slice(i, i + 400).forEach((d) => {
+      const p = d.data() as PalcoDoc;
+      const cambios: Partial<PalcoDoc> = { precio, updatedAt: now };
+      if (p.comprador && !p.cortesia) {
+        const montoTotal =
+          precio + (p.sillasAdicionalesVendidas ?? 0) * (p.precioSillaAdicional ?? 0);
+        cambios.estado = computeEstado(p.montoAbonado ?? 0, montoTotal);
+      }
+      batch.update(d.ref, cambios);
+    });
     await batch.commit();
   }
 

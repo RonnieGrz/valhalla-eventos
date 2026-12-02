@@ -16,7 +16,7 @@ interface EditarPrecioPalcosFormProps {
   onSubmit: (values: EditarPrecioPalcosFormValues) => Promise<void>;
 }
 
-/** Cambia el precio de los palcos de la localidad que aún no han sido reservados ni vendidos. */
+/** Cambia el precio de todos los palcos de la localidad, incluidos los ya reservados. */
 export function EditarPrecioPalcosForm({
   precioActual,
   onCancel,
@@ -37,8 +37,8 @@ export function EditarPrecioPalcosForm({
         <input type="number" min={0} className={inputClass} {...register("precio")} />
       </FormField>
       <p className="text-sm text-text-muted">
-        Se aplica a los palcos disponibles (sin reserva ni boletas vendidas); los palcos ya
-        reservados o vendidos conservan el precio con el que se registraron.
+        Se aplica a todos los palcos de la localidad, incluidos los que ya tienen reserva. En
+        los reservados se recalcula el saldo pendiente y el estado según lo ya abonado.
       </p>
       <div className="flex justify-end gap-2 pt-1">
         <button type="button" onClick={onCancel} className={buttonSecondaryClass}>
