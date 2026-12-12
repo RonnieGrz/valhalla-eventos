@@ -12,6 +12,13 @@ interface PaymentHistoryListProps {
   onEdit?: (payment: Payment) => void;
 }
 
+/** Más reciente primero según la fecha del abono; en la misma fecha, el último registrado arriba. */
+function ordenarPorFechaDesc(payments: Payment[]): Payment[] {
+  return [...payments].sort(
+    (a, b) => b.fecha.localeCompare(a.fecha) || (b.createdAt ?? 0) - (a.createdAt ?? 0),
+  );
+}
+
 export function PaymentHistoryList({ payments, onEdit }: PaymentHistoryListProps) {
   if (payments.length === 0) {
     return <p className="text-sm text-text-muted">Sin abonos registrados aún.</p>;
@@ -19,7 +26,7 @@ export function PaymentHistoryList({ payments, onEdit }: PaymentHistoryListProps
 
   return (
     <ul className="divide-y divide-gridline">
-      {payments.map((p) => (
+      {ordenarPorFechaDesc(payments).map((p) => (
         <li key={p.id} className="flex items-center justify-between gap-3 py-2 text-sm">
           <div className="min-w-0">
             <p className="font-medium text-text-primary">{formatCOP(p.monto)}</p>
