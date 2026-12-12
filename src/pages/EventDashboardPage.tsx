@@ -21,6 +21,7 @@ import {
 } from "../lib/estado";
 import { formatCOP, formatFecha } from "../lib/format";
 import { paymentMatchesQuery } from "../lib/search";
+import { getPalcoBoletaSales } from "../services/palcos";
 import type { BoletaSale, Comprador, MetodoPago, Palco, Payment } from "../types";
 
 const metodoLabel: Record<MetodoPago, string> = {
@@ -75,6 +76,7 @@ export function EventDashboardPage() {
   const { gastos } = useExpenses(eventId);
   const { events } = useEvents();
   const [descargando, setDescargando] = useState(false);
+  const [descargandoEntrega, setDescargandoEntrega] = useState(false);
   const [metodoFiltro, setMetodoFiltro] = useState<MetodoPago | "todos">("todos");
   const [busquedaPagos, setBusquedaPagos] = useState("");
 
@@ -96,6 +98,37 @@ export function EventDashboardPage() {
       });
     } finally {
       setDescargando(false);
+    }
+  }
+
+  async function handleDescargarPlanillaEntrega() {
+    setDescargandoEntrega(true);
+    try {
+      const { descargarPlanillaEntrega } = await import("../lib/report");
+      // Las boletas sueltas vendidas dentro de palcos no se escuchan en el dashboard:
+      // se leen una vez, solo de los palcos que tienen asientos vendidos.
+      const palcosConBoletas = localities.flatMap((l) =>
+        (palcosByLocality[l.id] ?? [])
+          .filter((p) => p.vendiblePorBoleta && p.boletasVendidas > 0)
+          .map((p) => ({ localityId: l.id, palcoId: p.id })),
+      );
+      const ventasPorPalco = await Promise.all(
+        palcosConBoletas.map(({ localityId, palcoId }) =>
+          getPalcoBoletaSales(eventId!, localityId, palcoId),
+        ),
+      );
+      const palcoSalesByPalco = Object.fromEntries(
+        palcosConBoletas.map(({ palcoId }, i) => [palcoId, ventasPorPalco[i]]),
+      );
+      await descargarPlanillaEntrega({
+        eventoNombre: evento?.nombre ?? "evento",
+        localities,
+        palcosByLocality,
+        salesByLocality,
+        palcoSalesByPalco,
+      });
+    } finally {
+      setDescargandoEntrega(false);
     }
   }
 
@@ -150,15 +183,26 @@ export function EventDashboardPage() {
       <main className="mx-auto max-w-6xl px-4 py-8">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <h1 className="font-display text-2xl font-bold text-text-primary">Dashboard</h1>
-          <button
-            type="button"
-            onClick={handleDescargarReporte}
-            disabled={descargando || loading}
-            className={`inline-flex min-h-11 items-center gap-2 ${buttonSecondaryClass}`}
-          >
-            <DownloadIcon className="h-4 w-4" />
-            {descargando ? "Generando..." : "Descargar reporte (Excel)"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleDescargarPlanillaEntrega}
+              disabled={descargandoEntrega || loading}
+              className={`inline-flex min-h-11 items-center gap-2 ${buttonSecondaryClass}`}
+            >
+              <DownloadIcon className="h-4 w-4" />
+              {descargandoEntrega ? "Generando..." : "Planilla de entrega (Excel)"}
+            </button>
+            <button
+              type="button"
+              onClick={handleDescargarReporte}
+              disabled={descargando || loading}
+              className={`inline-flex min-h-11 items-center gap-2 ${buttonSecondaryClass}`}
+            >
+              <DownloadIcon className="h-4 w-4" />
+              {descargando ? "Generando..." : "Descargar reporte (Excel)"}
+            </button>
+          </div>
         </div>
 
         <Link

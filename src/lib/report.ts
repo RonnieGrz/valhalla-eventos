@@ -1,5 +1,5 @@
 import ExcelJS from "exceljs";
-import type { BoletaSale, EstadoVenta, Localidad, Palco } from "../types";
+import type { BoletaSale, Comprador, EstadoVenta, Localidad, Palco, PalcoBoletaSale } from "../types";
 import { montoComprometidoPalco, montoRecaudadoPalco, saldoPendiente } from "./estado";
 
 const ESTADO_LABEL: Record<EstadoVenta, string> = {
@@ -158,19 +158,239 @@ function slugify(text: string): string {
     .replace(/(^-+|-+$)/g, "");
 }
 
-/** Genera el reporte y dispara su descarga como .xlsx en el navegador. */
-export async function descargarReporteEvento(params: ReporteEventoParams): Promise<void> {
-  const workbook = buildReporteEventoWorkbook(params);
-  const buffer = await workbook.xlsx.writeBuffer();
+function descargarWorkbook(buffer: ArrayBuffer, fileName: string) {
   const blob = new Blob([buffer], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `reporte-${slugify(params.eventoNombre)}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+function fechaHoy(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** Genera el reporte y dispara su descarga como .xlsx en el navegador. */
+export async function descargarReporteEvento(params: ReporteEventoParams): Promise<void> {
+  const workbook = buildReporteEventoWorkbook(params);
+  const buffer = await workbook.xlsx.writeBuffer();
+  descargarWorkbook(buffer as ArrayBuffer, `reporte-${slugify(params.eventoNombre)}-${fechaHoy()}.xlsx`);
+}
+
+// --- Planilla de entrega de palcos ---
+
+interface PlanillaEntregaParams {
+  eventoNombre: string;
+  localities: Localidad[];
+  palcosByLocality: Record<string, Palco[]>;
+  salesByLocality: Record<string, BoletaSale[]>;
+  /** Ventas de boletas sueltas dentro de palcos vendibles por boleta, por id de palco. */
+  palcoSalesByPalco: Record<string, PalcoBoletaSale[]>;
+}
+
+const ENTREGA_HEADER_FILL = "FFCFC4C1";
+const ENTREGA_SHADE_FILL = "FFF3EEEB";
+const ENTREGA_BORDER_COLOR = "FF5A3E3A";
+const ENTREGA_DASH_COLOR = "FF8C8C8C";
+const ENTREGA_FONT = "Cambria";
+
+interface FilaEntrega {
+  palco: number | string;
+  comprador: Comprador;
+  boletas: number;
+  saldo: number;
+}
+
+/**
+ * Filas de entrega de una localidad: palcos reservados completos y, dentro de cada palco
+ * vendible por boleta, sus ventas de boletas sueltas (ordenado por número de palco); al
+ * final, las boletas sueltas de la localidad que no pertenecen a ningún palco.
+ */
+function filasEntregaLocalidad(
+  palcos: Palco[],
+  sales: BoletaSale[],
+  palcoSalesByPalco: Record<string, PalcoBoletaSale[]>,
+): FilaEntrega[] {
+  const filas: FilaEntrega[] = [];
+  const porNombre = (a: { comprador: Comprador }, b: { comprador: Comprador }) =>
+    a.comprador.nombre.localeCompare(b.comprador.nombre);
+
+  for (const palco of [...palcos].sort((a, b) => a.numero - b.numero)) {
+    if (palco.comprador && !palco.cortesia && palco.estado !== "disponible") {
+      filas.push({
+        palco: palco.numero,
+        comprador: palco.comprador,
+        boletas: palco.capacidad + palco.sillasAdicionalesVendidas + palco.sillasAdicionalesCortesia,
+        saldo: saldoPendiente(montoComprometidoPalco(palco), montoRecaudadoPalco(palco)),
+      });
+    }
+    for (const sale of [...(palcoSalesByPalco[palco.id] ?? [])].sort(porNombre)) {
+      filas.push({
+        palco: palco.numero,
+        comprador: sale.comprador,
+        boletas: sale.cantidad,
+        saldo: saldoPendiente(sale.montoTotal, sale.montoAbonado),
+      });
+    }
+  }
+
+  for (const sale of [...sales].sort(porNombre)) {
+    filas.push({
+      palco: "—",
+      comprador: sale.comprador,
+      boletas: sale.cantidad,
+      saldo: saldoPendiente(sale.montoTotal, sale.montoAbonado),
+    });
+  }
+  return filas;
+}
+
+/**
+ * Planilla imprimible para entregar palcos y boletas sueltas: una hoja por localidad con
+ * los palcos separados y pagados (sin cortesías) y las ventas de boletas sueltas, su saldo
+ * pendiente y espacio para la firma.
+ */
+export function buildPlanillaEntregaWorkbook({
+  eventoNombre,
+  localities,
+  palcosByLocality,
+  salesByLocality,
+  palcoSalesByPalco,
+}: PlanillaEntregaParams): ExcelJS.Workbook {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "Valhalla Eventos";
+  workbook.created = new Date();
+  workbook.title = `Entrega de palcos ${eventoNombre}`;
+
+  const columnas = [
+    { header: "Palco", width: 8, shaded: false, align: "center" },
+    { header: "Nombre", width: 26, shaded: true, align: "left" },
+    { header: "Cédula", width: 14, shaded: false, align: "center" },
+    { header: "Teléfono", width: 13, shaded: true, align: "center" },
+    { header: "Boletas", width: 9, shaded: false, align: "center" },
+    { header: "Saldo pendiente", width: 14, shaded: true, align: "center" },
+    { header: "Cancelado", width: 11, shaded: false, align: "center" },
+    { header: "Firma entrega", width: 26, shaded: true, align: "left" },
+  ] as const;
+  const lastCol = columnas.length;
+  const border: Partial<ExcelJS.Borders> = {
+    top: { style: "thin", color: { argb: ENTREGA_BORDER_COLOR } },
+    bottom: { style: "thin", color: { argb: ENTREGA_BORDER_COLOR } },
+    left: { style: "thin", color: { argb: ENTREGA_BORDER_COLOR } },
+    right: { style: "thin", color: { argb: ENTREGA_BORDER_COLOR } },
+  };
+  const usedNames = new Set<string>();
+
+  for (const localidad of localities) {
+    const filas = filasEntregaLocalidad(
+      palcosByLocality[localidad.id] ?? [],
+      salesByLocality[localidad.id] ?? [],
+      palcoSalesByPalco,
+    );
+    if (filas.length === 0) continue;
+
+    const sheet = workbook.addWorksheet(nombreHoja(localidad.nombre, usedNames), {
+      pageSetup: {
+        paperSize: 9,
+        orientation: "portrait",
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        printTitlesRow: "4:4",
+        margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 },
+      },
+    });
+    sheet.columns = columnas.map((c) => ({ width: c.width }));
+
+    // Título con línea punteada debajo, como en el formato de referencia.
+    const titulo = localities.length > 1 ? `Palcos ${eventoNombre} — ${localidad.nombre}` : `Palcos ${eventoNombre}`;
+    sheet.mergeCells(1, 1, 1, lastCol);
+    const tituloCell = sheet.getCell(1, 1);
+    tituloCell.value = titulo;
+    tituloCell.font = { name: ENTREGA_FONT, size: 20 };
+    tituloCell.alignment = { vertical: "middle" };
+    sheet.getRow(1).height = 34;
+    for (let c = 1; c <= lastCol; c++) {
+      sheet.getCell(1, c).border = {
+        bottom: { style: "dashed", color: { argb: ENTREGA_DASH_COLOR } },
+      };
+    }
+    sheet.getRow(2).height = 8;
+    sheet.getRow(3).height = 8;
+
+    const header = sheet.getRow(4);
+    columnas.forEach((col, i) => {
+      const cell = header.getCell(i + 1);
+      cell.value = col.header;
+      cell.font = { name: ENTREGA_FONT, size: 10 };
+      cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: ENTREGA_HEADER_FILL } };
+      cell.border = border;
+    });
+    header.height = 36;
+
+    filas.forEach((fila, idx) => {
+      const row = sheet.getRow(5 + idx);
+      row.values = [
+        fila.palco,
+        fila.comprador.nombre,
+        fila.comprador.cedula,
+        fila.comprador.telefono,
+        fila.boletas,
+        fila.saldo,
+        fila.saldo === 0 ? "Sí" : "",
+        "",
+      ];
+      row.height = 26;
+      columnas.forEach((col, i) => {
+        const cell = row.getCell(i + 1);
+        cell.font = { name: ENTREGA_FONT, size: 11 };
+        cell.border = border;
+        cell.alignment = { vertical: "middle", horizontal: col.align, wrapText: i === 1 };
+        if (col.shaded) {
+          cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: ENTREGA_SHADE_FILL } };
+        }
+      });
+      row.getCell(6).numFmt = CURRENCY_FORMAT;
+    });
+
+    sheet.views = [{ state: "frozen", ySplit: 4, showGridLines: false }];
+  }
+
+  if (workbook.worksheets.length === 0) {
+    const sheet = workbook.addWorksheet("Palcos");
+    sheet.getCell(1, 1).value = `Palcos ${eventoNombre}`;
+    sheet.getCell(1, 1).font = { name: ENTREGA_FONT, size: 20 };
+    sheet.getCell(3, 1).value = "No hay palcos ni boletas sueltas separados o pagados para entregar.";
+  }
+
+  return workbook;
+}
+
+/** Nombre de hoja válido para Excel (máx. 31 caracteres, sin []:*?/\\) y único en el libro. */
+function nombreHoja(nombre: string, usados: Set<string>): string {
+  const base = (nombre.replace(/[[\]:*?/\\]/g, " ").trim() || "Localidad").slice(0, 31);
+  let candidato = base;
+  for (let n = 2; usados.has(candidato.toLowerCase()); n++) {
+    const sufijo = ` (${n})`;
+    candidato = base.slice(0, 31 - sufijo.length) + sufijo;
+  }
+  usados.add(candidato.toLowerCase());
+  return candidato;
+}
+
+/** Genera la planilla de entrega de palcos y dispara su descarga como .xlsx. */
+export async function descargarPlanillaEntrega(params: PlanillaEntregaParams): Promise<void> {
+  const workbook = buildPlanillaEntregaWorkbook(params);
+  const buffer = await workbook.xlsx.writeBuffer();
+  descargarWorkbook(
+    buffer as ArrayBuffer,
+    `entrega-palcos-${slugify(params.eventoNombre)}-${fechaHoy()}.xlsx`,
+  );
 }
