@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { CierreEventoForm } from "../components/CierreEventoForm";
+import { Modal } from "../components/Modal";
 import { Navbar } from "../components/Navbar";
 import { PalcoEstadoChart } from "../components/dashboard/PalcoEstadoChart";
 import { RecaudoTimelineChart } from "../components/dashboard/RecaudoTimelineChart";
@@ -8,10 +10,11 @@ import {
   VentasPorLocalidadChart,
   type VentasPorLocalidadDatum,
 } from "../components/dashboard/VentasPorLocalidadChart";
-import { buttonSecondaryClass, inputClass } from "../components/form/FormField";
+import { buttonPrimaryClass, buttonSecondaryClass, inputClass } from "../components/form/FormField";
 import { useEventData } from "../hooks/useEventData";
 import { useEventPayments } from "../hooks/useEventPayments";
 import { useExpenses } from "../hooks/useExpenses";
+import { useOtherIncomes } from "../hooks/useOtherIncomes";
 import { useEvents } from "../hooks/useEvents";
 import {
   contarBoletasPorEstado,
@@ -21,6 +24,7 @@ import {
 } from "../lib/estado";
 import { formatCOP, formatFecha } from "../lib/format";
 import { paymentMatchesQuery } from "../lib/search";
+import { finalizarEvento } from "../services/events";
 import { getPalcoBoletaSales } from "../services/palcos";
 import type { BoletaSale, Comprador, MetodoPago, Palco, Payment } from "../types";
 
@@ -74,6 +78,9 @@ export function EventDashboardPage() {
     useEventData(eventId);
   const { payments } = useEventPayments(eventId);
   const { gastos } = useExpenses(eventId);
+  const { otrosIngresos } = useOtherIncomes(eventId);
+  const navigate = useNavigate();
+  const [finalizando, setFinalizando] = useState(false);
   const { events } = useEvents();
   const [descargando, setDescargando] = useState(false);
   const [descargandoEntrega, setDescargandoEntrega] = useState(false);
@@ -143,7 +150,8 @@ export function EventDashboardPage() {
     allSales.reduce((sum, s) => sum + s.montoAbonado, 0);
   const montoPendiente = Math.max(0, montoComprometido - montoRecaudado);
   const totalGastos = gastos.reduce((sum, g) => sum + g.monto, 0);
-  const balance = montoRecaudado - totalGastos;
+  const totalOtrosIngresos = otrosIngresos.reduce((sum, i) => sum + i.monto, 0);
+  const balance = montoRecaudado + totalOtrosIngresos - totalGastos;
 
   const recaudadoPorMetodo = payments.reduce<Record<MetodoPago, number>>(
     (acc, p) => {
@@ -184,6 +192,15 @@ export function EventDashboardPage() {
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <h1 className="font-display text-2xl font-bold text-text-primary">Dashboard</h1>
           <div className="flex flex-wrap gap-2">
+            {evento?.estado === "activo" && (
+              <button
+                type="button"
+                onClick={() => setFinalizando(true)}
+                className={`inline-flex min-h-11 items-center ${buttonPrimaryClass}`}
+              >
+                Finalizar evento
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDescargarPlanillaEntrega}
@@ -204,6 +221,21 @@ export function EventDashboardPage() {
             </button>
           </div>
         </div>
+
+        {evento?.estado === "finalizado" && (
+          <Link
+            to={`/eventos/${eventId}/cierre`}
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-series-1/40 bg-series-1/5 px-4 py-3 text-sm transition hover:bg-series-1/10"
+          >
+            <span className="text-text-primary">
+              Este evento está finalizado
+              {evento.cierre && ` desde el ${new Date(evento.cierre.finalizadoAt).toLocaleDateString("es-CO")}`}.
+            </span>
+            <span className="font-medium text-series-1">
+              Ver reporte de cierre <span aria-hidden="true">→</span>
+            </span>
+          </Link>
+        )}
 
         <Link
           to={`/eventos/${eventId}/localidades`}
@@ -239,13 +271,16 @@ export function EventDashboardPage() {
           <StatCard label="Pendiente por cobrar" value={formatCOP(montoPendiente)} accentClass="text-status-warning" />
         </div>
 
-        <div className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard label="Recaudado" value={formatCOP(montoRecaudado)} accentClass="text-status-good" />
+          <Link to={`/eventos/${eventId}/ingresos`} className="block" aria-label="Ver otros ingresos del evento">
+            <StatCard label="Otros ingresos" value={formatCOP(totalOtrosIngresos)} accentClass="text-status-good" />
+          </Link>
           <Link to={`/eventos/${eventId}/gastos`} className="block" aria-label="Ver gastos del evento">
             <StatCard label="Gastos" value={formatCOP(totalGastos)} accentClass="text-status-critical" />
           </Link>
           <StatCard
-            label="Balance (recaudado − gastos)"
+            label="Balance (ingresos − gastos)"
             value={formatCOP(balance)}
             accentClass={balance < 0 ? "text-status-critical" : "text-status-good"}
           />
@@ -334,6 +369,25 @@ export function EventDashboardPage() {
           <RecaudoTimelineChart payments={payments} />
         </div>
       </main>
+
+      {finalizando && evento && (
+        <Modal title="Finalizar evento" onClose={() => setFinalizando(false)} widthClass="max-w-2xl">
+          <p className="mb-4 text-sm text-text-secondary">
+            Registra cómo estuvo el evento para el reporte de cierre. El evento quedará marcado como
+            finalizado; si hace falta, podrás reabrirlo desde el reporte.
+          </p>
+          <CierreEventoForm
+            initialValues={evento.cierre}
+            submitLabel="Finalizar evento"
+            onCancel={() => setFinalizando(false)}
+            onSubmit={async (values) => {
+              await finalizarEvento(evento.id, values);
+              setFinalizando(false);
+              navigate(`/eventos/${evento.id}/cierre`);
+            }}
+          />
+        </Modal>
+      )}
     </div>
   );
 }

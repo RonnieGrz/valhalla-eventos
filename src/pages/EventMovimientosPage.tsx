@@ -7,16 +7,72 @@ import { GastoForm } from "../components/GastoForm";
 import { Modal } from "../components/Modal";
 import { Navbar } from "../components/Navbar";
 import { useExpenses } from "../hooks/useExpenses";
+import { useOtherIncomes } from "../hooks/useOtherIncomes";
 import { formatCOP, formatFecha } from "../lib/format";
-import { createExpense, deleteExpense, updateExpense } from "../services/expenses";
-import type { Gasto } from "../types";
+import {
+  createMovimiento,
+  deleteMovimiento,
+  updateMovimiento,
+  type ColeccionMovimientos,
+  type Movimiento,
+} from "../services/movimientos";
 
-export function EventExpensesPage() {
+type TipoMovimiento = "gasto" | "ingreso";
+
+const CONFIG: Record<
+  TipoMovimiento,
+  {
+    coleccion: ColeccionMovimientos;
+    titulo: string;
+    singular: string;
+    totalLabel: string;
+    registradosLabel: string;
+    registrarTitulo: string;
+    agregarLabel: string;
+    vacio: string;
+    cargando: string;
+    totalAccent: string;
+  }
+> = {
+  gasto: {
+    coleccion: "expenses",
+    titulo: "Gastos",
+    singular: "gasto",
+    totalLabel: "Total gastado",
+    registradosLabel: "Gastos registrados",
+    registrarTitulo: "Registrar gasto",
+    agregarLabel: "Agregar gasto",
+    vacio: "Aún no hay gastos. Registra el primero con el formulario de arriba.",
+    cargando: "Cargando gastos...",
+    totalAccent: "text-status-critical",
+  },
+  ingreso: {
+    coleccion: "otherIncomes",
+    titulo: "Otros ingresos",
+    singular: "ingreso",
+    totalLabel: "Total otros ingresos",
+    registradosLabel: "Ingresos registrados",
+    registrarTitulo: "Registrar ingreso",
+    agregarLabel: "Agregar ingreso",
+    vacio:
+      "Aún no hay otros ingresos. Registra aquí lo que entra por fuera de palcos y boletas (patrocinios, bar, parqueadero, etc.).",
+    cargando: "Cargando ingresos...",
+    totalAccent: "text-status-good",
+  },
+};
+
+/** Gastos u otros ingresos del evento: registro rápido, historial con búsqueda, edición y borrado. */
+export function EventMovimientosPage({ tipo }: { tipo: TipoMovimiento }) {
   const { eventId } = useParams<{ eventId: string }>();
-  const { gastos, loading } = useExpenses(eventId);
+  const config = CONFIG[tipo];
+  // Ambos listeners son baratos; se usa el que corresponde al tipo de la página.
+  const gastosData = useExpenses(tipo === "gasto" ? eventId : undefined);
+  const ingresosData = useOtherIncomes(tipo === "ingreso" ? eventId : undefined);
+  const gastos: Movimiento[] = tipo === "gasto" ? gastosData.gastos : ingresosData.otrosIngresos;
+  const loading = tipo === "gasto" ? gastosData.loading : ingresosData.loading;
   const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<Gasto | null>(null);
-  const [toDelete, setToDelete] = useState<Gasto | null>(null);
+  const [editing, setEditing] = useState<Movimiento | null>(null);
+  const [toDelete, setToDelete] = useState<Movimiento | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,10 +90,10 @@ export function EventExpensesPage() {
     setBusy(true);
     setError(null);
     try {
-      await deleteExpense(eventId, toDelete.id);
+      await deleteMovimiento(eventId, config.coleccion, toDelete.id);
       setToDelete(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "No se pudo eliminar el gasto");
+      setError(e instanceof Error ? e.message : `No se pudo eliminar el ${config.singular}`);
     } finally {
       setBusy(false);
     }
@@ -47,16 +103,21 @@ export function EventExpensesPage() {
     <div className="min-h-screen bg-surface-2">
       <Navbar />
       <main className="mx-auto max-w-6xl px-4 py-8">
-        <h1 className="mb-6 font-display text-2xl font-bold text-text-primary">Gastos</h1>
+        <h1 className="mb-6 font-display text-2xl font-bold text-text-primary">{config.titulo}</h1>
 
         <div className="mb-6 grid grid-cols-2 gap-3 sm:max-w-md">
-          <StatCard label="Total gastado" value={formatCOP(total)} accentClass="text-status-critical" />
-          <StatCard label="Gastos registrados" value={String(gastos.length)} />
+          <StatCard label={config.totalLabel} value={formatCOP(total)} accentClass={config.totalAccent} />
+          <StatCard label={config.registradosLabel} value={String(gastos.length)} />
         </div>
 
         <section className="mb-8 rounded-xl border border-gridline bg-surface-1 p-4 shadow-sm sm:p-5">
-          <h2 className="mb-3 text-sm font-semibold text-text-primary">Registrar gasto</h2>
-          <GastoForm submitLabel="Agregar gasto" onSubmit={(values) => createExpense(eventId, values)} />
+          <h2 className="mb-3 text-sm font-semibold text-text-primary">{config.registrarTitulo}</h2>
+          <GastoForm
+            key={tipo}
+            tipo={tipo}
+            submitLabel={config.agregarLabel}
+            onSubmit={(values) => createMovimiento(eventId, config.coleccion, values)}
+          />
         </section>
 
         {error && (
@@ -65,11 +126,11 @@ export function EventExpensesPage() {
           </p>
         )}
 
-        {loading && <p className="text-text-muted">Cargando gastos...</p>}
+        {loading && <p className="text-text-muted">{config.cargando}</p>}
 
         {!loading && gastos.length === 0 && (
           <div className="rounded-xl border border-dashed border-gridline p-10 text-center text-text-muted">
-            Aún no hay gastos. Registra el primero con el formulario de arriba.
+            {config.vacio}
           </div>
         )}
 
@@ -90,11 +151,13 @@ export function EventExpensesPage() {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Buscar por descripción"
                 className={`${inputClass} mb-3`}
-                aria-label="Buscar gasto por descripción"
+                aria-label={`Buscar ${config.singular} por descripción`}
               />
             )}
             {filtered.length === 0 ? (
-              <p className="text-sm text-text-muted">Ningún gasto coincide con "{query}".</p>
+              <p className="text-sm text-text-muted">
+                Ningún {config.singular} coincide con "{query}".
+              </p>
             ) : (
               <ul className="divide-y divide-gridline overflow-hidden rounded-xl border border-gridline bg-surface-1">
                 {filtered.map((g) => (
@@ -110,14 +173,14 @@ export function EventExpensesPage() {
                       <button
                         onClick={() => setEditing(g)}
                         className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-series-1 hover:bg-surface-2"
-                        aria-label={`Editar gasto ${g.descripcion}`}
+                        aria-label={`Editar ${config.singular} ${g.descripcion}`}
                       >
                         Editar
                       </button>
                       <button
                         onClick={() => setToDelete(g)}
                         className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-status-critical hover:bg-status-critical/10"
-                        aria-label={`Eliminar gasto ${g.descripcion}`}
+                        aria-label={`Eliminar ${config.singular} ${g.descripcion}`}
                       >
                         Eliminar
                       </button>
@@ -131,13 +194,14 @@ export function EventExpensesPage() {
       </main>
 
       {editing && (
-        <Modal title="Editar gasto" onClose={() => setEditing(null)} widthClass="max-w-2xl">
+        <Modal title={`Editar ${config.singular}`} onClose={() => setEditing(null)} widthClass="max-w-2xl">
           <GastoForm
+            tipo={tipo}
             initialValues={{ fecha: editing.fecha, descripcion: editing.descripcion, monto: editing.monto }}
             submitLabel="Guardar cambios"
             onCancel={() => setEditing(null)}
             onSubmit={async (values) => {
-              await updateExpense(eventId, editing.id, values);
+              await updateMovimiento(eventId, config.coleccion, editing.id, values);
               setEditing(null);
             }}
           />
@@ -146,7 +210,7 @@ export function EventExpensesPage() {
 
       {toDelete && (
         <ConfirmDialog
-          title="Eliminar gasto"
+          title={`Eliminar ${config.singular}`}
           message={`¿Eliminar "${toDelete.descripcion}" por ${formatCOP(toDelete.monto)}? Esta acción no se puede deshacer.`}
           confirmLabel={busy ? "Eliminando..." : "Eliminar"}
           confirmDisabled={busy}

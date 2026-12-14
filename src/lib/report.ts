@@ -1,5 +1,17 @@
 import ExcelJS from "exceljs";
-import type { BoletaSale, Comprador, EstadoVenta, Localidad, Palco, PalcoBoletaSale } from "../types";
+import type {
+  BoletaSale,
+  CierreEvento,
+  Comprador,
+  EstadoVenta,
+  Gasto,
+  Localidad,
+  MetodoPago,
+  OtroIngreso,
+  Palco,
+  PalcoBoletaSale,
+} from "../types";
+import { CALIFICACION_LABEL, type ResumenEvento } from "./resumen";
 import { montoComprometidoPalco, montoRecaudadoPalco, saldoPendiente } from "./estado";
 
 const ESTADO_LABEL: Record<EstadoVenta, string> = {
@@ -35,16 +47,20 @@ interface ReporteEventoParams {
 }
 
 /** Construye el workbook del reporte (palcos + boletas sueltas). Puro y testeable fuera del navegador. */
-export function buildReporteEventoWorkbook({
-  eventoNombre,
-  localities,
-  palcosByLocality,
-  salesByLocality,
-}: ReporteEventoParams): ExcelJS.Workbook {
+export function buildReporteEventoWorkbook(params: ReporteEventoParams): ExcelJS.Workbook {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Valhalla Eventos";
   workbook.created = new Date();
+  agregarHojasVentas(workbook, params);
+  workbook.title = `Reporte ${params.eventoNombre}`;
+  return workbook;
+}
 
+/** Agrega las hojas "Palcos" y "Boletas sueltas" (detalle de ventas) a un workbook. */
+function agregarHojasVentas(
+  workbook: ExcelJS.Workbook,
+  { localities, palcosByLocality, salesByLocality }: ReporteEventoParams,
+) {
   const localidadNombre = (id: string) => localities.find((l) => l.id === id)?.nombre ?? "";
 
   // --- Palcos: uno por fila, con su estado, comprador, deuda y disponibilidad. ---
@@ -142,9 +158,6 @@ export function buildReporteEventoWorkbook({
   }
   boletasSheet.autoFilter = "A1:J1";
   boletasSheet.views = [{ state: "frozen", ySplit: 1 }];
-
-  workbook.title = `Reporte ${eventoNombre}`;
-  return workbook;
 }
 
 const COMBINING_DIACRITICS = new RegExp("[̀-ͯ]", "g");
@@ -393,4 +406,173 @@ export async function descargarPlanillaEntrega(params: PlanillaEntregaParams): P
     buffer as ArrayBuffer,
     `entrega-palcos-${slugify(params.eventoNombre)}-${fechaHoy()}.xlsx`,
   );
+}
+
+// --- Reporte de cierre ---
+
+interface ReporteCierreParams extends ReporteEventoParams {
+  eventoFecha: string;
+  eventoLugar: string;
+  cierre?: CierreEvento;
+  resumen: ResumenEvento;
+  gastos: Gasto[];
+  otrosIngresos: OtroIngreso[];
+}
+
+const METODO_LABEL: Record<MetodoPago, string> = {
+  efectivo: "Efectivo",
+  transferencia: "Transferencia",
+  tarjeta: "Tarjeta",
+};
+
+/**
+ * Reporte general de cierre: hoja "Resumen" (cifras consolidadas y evaluación del evento),
+ * seguida del detalle de ventas, gastos y otros ingresos.
+ */
+export function buildReporteCierreWorkbook(params: ReporteCierreParams): ExcelJS.Workbook {
+  const { eventoNombre, eventoFecha, eventoLugar, cierre, resumen } = params;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "Valhalla Eventos";
+  workbook.created = new Date();
+  workbook.title = `Cierre ${eventoNombre}`;
+
+  const sheet = workbook.addWorksheet("Resumen");
+  sheet.columns = [{ width: 34 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 }];
+
+  const tituloCell = sheet.getCell("A1");
+  tituloCell.value = `Reporte de cierre — ${eventoNombre}`;
+  tituloCell.font = { bold: true, size: 16, color: { argb: HEADER_FILL } };
+  sheet.getCell("A2").value = [eventoLugar, eventoFecha].filter(Boolean).join(" · ");
+  sheet.getCell("A2").font = { color: { argb: "FF666666" } };
+  if (cierre) {
+    sheet.getCell("A3").value = `Finalizado el ${new Date(cierre.finalizadoAt).toLocaleDateString("es-CO")}`;
+    sheet.getCell("A3").font = { color: { argb: "FF666666" } };
+  }
+
+  let r = 5;
+  const seccion = (titulo: string) => {
+    const cell = sheet.getCell(r, 1);
+    cell.value = titulo;
+    cell.font = { bold: true, color: { argb: HEADER_FONT_COLOR } };
+    sheet.mergeCells(r, 1, r, 5);
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: HEADER_FILL } };
+    r++;
+  };
+  const fila = (label: string, value: number | string, moneda = true) => {
+    sheet.getCell(r, 1).value = label;
+    const cell = sheet.getCell(r, 2);
+    cell.value = value;
+    if (moneda && typeof value === "number") cell.numFmt = CURRENCY_FORMAT;
+    cell.alignment = { horizontal: "right" };
+    r++;
+  };
+
+  seccion("Finanzas");
+  fila("Recaudado por palcos y boletas", resumen.recaudadoVentas);
+  fila("Otros ingresos", resumen.otrosIngresos);
+  fila("Ingresos totales", resumen.ingresosTotales);
+  fila("Gastos", resumen.gastos);
+  fila("Balance (ingresos − gastos)", resumen.balance);
+  sheet.getCell(r - 1, 1).font = { bold: true };
+  sheet.getCell(r - 1, 2).font = { bold: true, color: { argb: resumen.balance < 0 ? "FFC0392B" : "FF1E7B45" } };
+  fila("Ventas comprometidas", resumen.comprometidoVentas);
+  fila("Pendiente por cobrar", resumen.pendientePorCobrar);
+  r++;
+
+  seccion("Recaudo por método de pago");
+  for (const metodo of Object.keys(METODO_LABEL) as MetodoPago[]) {
+    fila(METODO_LABEL[metodo], resumen.recaudadoPorMetodo[metodo]);
+  }
+  r++;
+
+  seccion("Palcos y boletas");
+  fila("Palcos totales", resumen.palcos.total, false);
+  fila("Palcos vendidos", resumen.palcos.vendidos, false);
+  fila("Palcos separados", resumen.palcos.separados, false);
+  fila("Palcos de cortesía", resumen.palcos.cortesias, false);
+  fila("Palcos disponibles", resumen.palcos.disponibles, false);
+  fila("Ocupación de palcos", `${resumen.ocupacionPalcos}%`, false);
+  fila("Boletas sueltas vendidas", resumen.boletas.vendidas, false);
+  fila("Boletas sueltas separadas", resumen.boletas.separadas, false);
+  r++;
+
+  seccion("Por localidad");
+  const headers = ["Localidad", "Palcos ocupados", "Comprometido", "Recaudado", "Pendiente"];
+  headers.forEach((h, i) => {
+    const cell = sheet.getCell(r, i + 1);
+    cell.value = h;
+    cell.font = { bold: true };
+    cell.border = { bottom: { style: "thin" } };
+  });
+  r++;
+  for (const loc of resumen.porLocalidad) {
+    sheet.getRow(r).values = [
+      loc.nombre,
+      `${loc.palcosOcupados} / ${loc.palcosTotal}`,
+      loc.comprometido,
+      loc.recaudado,
+      loc.pendiente,
+    ];
+    [3, 4, 5].forEach((c) => (sheet.getCell(r, c).numFmt = CURRENCY_FORMAT));
+    sheet.getCell(r, 2).alignment = { horizontal: "right" };
+    r++;
+  }
+  r++;
+
+  seccion("Evaluación del evento");
+  const texto = (label: string, value: string) => {
+    sheet.getCell(r, 1).value = label;
+    sheet.getCell(r, 1).font = { bold: true };
+    sheet.getCell(r, 1).alignment = { vertical: "top" };
+    sheet.mergeCells(r, 2, r, 5);
+    const cell = sheet.getCell(r, 2);
+    cell.value = value || "—";
+    cell.alignment = { wrapText: true, vertical: "top" };
+    // Alto aproximado para que el texto largo quede visible sin ajustar a mano.
+    const lineas = value
+      .split("\n")
+      .reduce((n, linea) => n + Math.max(1, Math.ceil(linea.length / 80)), 0);
+    sheet.getRow(r).height = Math.max(18, lineas * 15);
+    r++;
+  };
+  texto(
+    "Calificación",
+    cierre ? `${cierre.calificacion} / 5 — ${CALIFICACION_LABEL[cierre.calificacion] ?? ""}` : "",
+  );
+  texto("¿Cómo estuvo el evento?", cierre?.resumen ?? "");
+  texto("Puntos de mejora", cierre?.puntosMejora ?? "");
+
+  agregarHojasVentas(workbook, params);
+  agregarHojaMovimientos(workbook, "Gastos", params.gastos);
+  agregarHojaMovimientos(workbook, "Otros ingresos", params.otrosIngresos);
+  return workbook;
+}
+
+function agregarHojaMovimientos(
+  workbook: ExcelJS.Workbook,
+  nombre: string,
+  movimientos: { fecha: string; descripcion: string; monto: number }[],
+) {
+  const sheet = workbook.addWorksheet(nombre);
+  sheet.columns = [
+    { header: "Fecha", key: "fecha", width: 14 },
+    { header: "Descripción", key: "descripcion", width: 40 },
+    { header: "Valor", key: "monto", width: 16 },
+  ];
+  styleHeaderRow(sheet.getRow(1));
+  for (const m of [...movimientos].sort((a, b) => a.fecha.localeCompare(b.fecha))) {
+    const row = sheet.addRow({ fecha: m.fecha, descripcion: m.descripcion, monto: m.monto });
+    applyCurrencyFormat(row, ["monto"]);
+  }
+  const total = sheet.addRow({ descripcion: "Total", monto: movimientos.reduce((s, m) => s + m.monto, 0) });
+  total.font = { bold: true };
+  applyCurrencyFormat(total, ["monto"]);
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+}
+
+/** Genera el reporte de cierre y dispara su descarga como .xlsx. */
+export async function descargarReporteCierre(params: ReporteCierreParams): Promise<void> {
+  const workbook = buildReporteCierreWorkbook(params);
+  const buffer = await workbook.xlsx.writeBuffer();
+  descargarWorkbook(buffer as ArrayBuffer, `cierre-${slugify(params.eventoNombre)}-${fechaHoy()}.xlsx`);
 }

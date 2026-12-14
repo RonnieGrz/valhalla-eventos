@@ -14,7 +14,20 @@ export interface EventoDoc {
   fecha: string; // ISO date (yyyy-mm-dd)
   descripcion: string;
   estado: "activo" | "finalizado";
+  /** Evaluación registrada al finalizar el evento (se conserva si se reabre). */
+  cierre?: CierreEvento;
   createdAt: number;
+}
+
+/** Evaluación cualitativa del evento al cerrarlo, para el reporte de cierre. */
+export interface CierreEvento {
+  /** Calificación general de 1 a 5. */
+  calificacion: number;
+  /** Cómo estuvo el evento: lo que salió bien, asistencia, ambiente, etc. */
+  resumen: string;
+  puntosMejora: string;
+  /** Momento en que se finalizó (ms). */
+  finalizadoAt: number;
 }
 
 export interface Evento extends EventoDoc {
@@ -134,5 +147,12 @@ export interface GastoDoc {
 }
 
 export interface Gasto extends GastoDoc {
+  id: string;
+}
+
+/** Ingreso del evento distinto a la venta de palcos y boletas (patrocinios, bar, parqueadero, etc.). */
+export type OtroIngresoDoc = GastoDoc;
+
+export interface OtroIngreso extends OtroIngresoDoc {
   id: string;
 }

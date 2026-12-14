@@ -17,8 +17,11 @@ const EventsListPage = lazy(() =>
 const LocalityDetailPage = lazy(() =>
   import("./pages/LocalityDetailPage").then((m) => ({ default: m.LocalityDetailPage })),
 );
-const EventExpensesPage = lazy(() =>
-  import("./pages/EventExpensesPage").then((m) => ({ default: m.EventExpensesPage })),
+const EventMovimientosPage = lazy(() =>
+  import("./pages/EventMovimientosPage").then((m) => ({ default: m.EventMovimientosPage })),
+);
+const EventCierrePage = lazy(() =>
+  import("./pages/EventCierrePage").then((m) => ({ default: m.EventCierrePage })),
 );
 const LoginPage = lazy(() => import("./pages/LoginPage").then((m) => ({ default: m.LoginPage })));
 
@@ -63,7 +66,23 @@ function App() {
               path="/eventos/:eventId/gastos"
               element={
                 <ProtectedRoute>
-                  <EventExpensesPage />
+                  <EventMovimientosPage tipo="gasto" />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/eventos/:eventId/ingresos"
+              element={
+                <ProtectedRoute>
+                  <EventMovimientosPage tipo="ingreso" />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/eventos/:eventId/cierre"
+              element={
+                <ProtectedRoute>
+                  <EventCierrePage />
                 </ProtectedRoute>
               }
             />

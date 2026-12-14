@@ -50,16 +50,24 @@ export function Navbar() {
                 {evento?.nombre ?? "Cargando..."}
               </span>
             </div>
-            <nav className="flex gap-1 sm:ml-auto">
+            <nav className="-mx-1 flex gap-1 overflow-x-auto px-1 sm:ml-auto">
               <NavLink to={`/eventos/${eventId}`} end className={tabClass}>
                 Dashboard
               </NavLink>
               <NavLink to={`/eventos/${eventId}/localidades`} className={tabClass}>
                 Localidades
               </NavLink>
+              <NavLink to={`/eventos/${eventId}/ingresos`} className={tabClass}>
+                Otros ingresos
+              </NavLink>
               <NavLink to={`/eventos/${eventId}/gastos`} className={tabClass}>
                 Gastos
               </NavLink>
+              {evento?.estado === "finalizado" && (
+                <NavLink to={`/eventos/${eventId}/cierre`} className={tabClass}>
+                  Cierre
+                </NavLink>
+              )}
             </nav>
           </div>
         </div>
